@@ -6,7 +6,7 @@
 
 不改 APK，不重签名，不用手动敲命令，不绑定机型。
 
-[![Release](https://img.shields.io/badge/release-v3.0-2ea043?style=flat-square)](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest)
+[![Release](https://img.shields.io/badge/release-v3.1-2ea043?style=flat-square)](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white)]()
 [![LSPosed](https://img.shields.io/badge/LSPosed-API%20102-fc8d62?style=flat-square)]()
 [![Version](https://img.shields.io/badge/target-2.0.16.1-8b949e?style=flat-square)]()
@@ -15,6 +15,26 @@
 
 ---
 
+## v3.1 更新了什么（性能修复，建议所有 v3.0 用户升级）
+
+v3.0 里带了一套**诊断用的重钩子**，是我为了查锁网问题加的，忘了在发布前拆掉。它会拖死主线程：
+
+- 在 `FragmentLock` 和 `ge` 上挂了 169 个方法钩子，每次调用都要**走一遍调用栈**
+- 锁页一交互就开 12 秒窗口，期间 `onAutoRefresh()`、`ge.cs()` 这种每秒几十次的轮询全部走栈 + 拼串 + 写盘
+- `View.setEnabled` 钩子每次调用都要查资源名
+
+表现就是：**锁页待一会儿，RSRP / SINR 不刷新了，整个界面卡住。**
+
+v3.1 把这些全部拆掉：
+
+- 移除 169 个追踪钩子
+- 移除 `View.setEnabled` 钩子（真正起作用的是 `onAttachedToWindow`，保留）
+- 会员放行从「每次拍栈」改成**一个布尔标记**，只在模块调用锁网方法期间置位
+- 移除 logcat 镜像写入
+
+功能一个没少，主线程负载砍掉一大截。
+
+---
 ## v3.0 更新了什么
 
 这一版是**推倒重来**的一版。v2.0 只是绕开了两个入口，v3.0 把会员门整个拆了。
@@ -54,7 +74,7 @@ v2.0 的导出靠反射爬列表，某些机型 / 某些页面状态下爬不到
 
 **前提**：手机已 root，装了 **LSPosed**（API 102，LSPosed 1.9.x 以上），并且已经装了 **CellularPro 2.0.16.1**（包名 `make.more.r2d2.play.cellular_pro`）。
 
-1. 下载 [`CellularPro_df_LSP_v3.0.apk`](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest/download/CellularPro_df_LSP_v3.0.apk)
+1. 下载 [`CellularPro_df_LSP_v3.1.apk`](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest/download/CellularPro_df_LSP_v3.1.apk)
 2. 安装，打开 **LSPosed** → 模块 → 启用 **CellularPro Unlocker**
 3. 作用域只勾 **CellularPro**
 4. 强行停止 CellularPro，再重新打开

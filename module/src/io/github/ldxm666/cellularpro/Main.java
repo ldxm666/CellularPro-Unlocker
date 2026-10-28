@@ -40,6 +40,8 @@ public class Main extends XposedModule {
     static int sStackN = 0;
     static volatile long sArmUntil = 0L;
     static volatile long sTrUntil = 0L;
+    // 锁网调用栈标记：用布尔代替每次拍栈，避免主线程被拖死
+    static volatile boolean sInLock = false;
     static boolean sOffAll = false;
     // 信令行缓存：直接从 TextView.setText 里攒，不碰 native
     static final java.util.ArrayList<String[]> sSig = new java.util.ArrayList<>();
@@ -67,16 +69,15 @@ public class Main extends XposedModule {
         final ClassLoader cl = tmp;
         log(Log.INFO, TAG, "loaded pkg=" + param.getPackageName() + " cl=" + cl);
                 safe("lim", () -> limitProbe(cl));
-        safe("en", () -> forceEnableLocks(cl));
         safe("en2", () -> forceEnableLocks2(cl));
         safe("direct", () -> yh1Direct(cl));
         safe("sm", () -> scopedMember(cl));
 
-        safe("lt", () -> lockTrace(cl));
 
         safe("sp5g", () -> forceSupport5G(cl));
         safe("entry", () -> entryUnlock(cl));
-        safe("tv", () -> textProbe(cl));
+        safe("tv", () -> textProbe(cl));
+
         safe("exp-bind", () -> exportBind(cl));
     safe("native", () -> loadNative());
     }
@@ -189,7 +190,6 @@ public class Main extends XposedModule {
     // -------------------------------------------------------------- okhttp
 
     static void append(String path, String text) {
-        try { android.util.Log.i(TAG, String.valueOf(text).trim()); } catch (Throwable ignored) {}
         try {
             File f = new File(path);
             File d = f.getParentFile();
@@ -2598,7 +2598,12 @@ public class Main extends XposedModule {
                             note("DIRECT " + n + " -> " + ((Method) h).getName(), null);
                             try {
                                 ((Method) h).setAccessible(true);
-                                ((Method) h).invoke(tgt);
+                                sInLock = true;
+                                try {
+                                    ((Method) h).invoke(tgt);
+                                } finally {
+                                    sInLock = false;
+                                }
                             } catch (Throwable t) { note("DIRECT inv ERR " + t, null); }
                             return null;
                         }
@@ -2610,16 +2615,7 @@ public class Main extends XposedModule {
     }
 
     static boolean inLockScope() {
-        StackTraceElement[] st = new Throwable().getStackTrace();
-        for (int i = 0; i < st.length && i < 26; i++) {
-            String cn = st[i].getClassName();
-            if (cn.endsWith("FragmentLock")) {
-                String mn = st[i].getMethodName();
-                if (mn.startsWith("cbox_lock") || mn.startsWith("tv_lte_lock") || mn.startsWith("radio_btn_")
-                        || mn.startsWith("tv_reset") || mn.startsWith("checkbox_btn")) return true;
-            }
-        }
-        return false;
+        return sInLock;
     }
 
     void scopedMember(ClassLoader cl) {

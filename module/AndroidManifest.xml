@@ -1,8 +1,8 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.ldxm666.cellularpro"
-    android:versionCode="3"
-    android:versionName="3.0">
+    android:versionCode="4"
+    android:versionName="3.1">
 
     <application android:label="CellularPro Unlocker" android:hasCode="true" android:extractNativeLibs="true">
         <meta-data android:name="xposedmodule" android:value="true" />
