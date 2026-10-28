@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.ldxm666.cellularpro"
-    android:versionCode="2"
-    android:versionName="2.0">
+    android:versionCode="3"
+    android:versionName="3.0">
 
-    <application android:label="CellularPro Unlocker" android:hasCode="true">
+    <application android:label="CellularPro Unlocker" android:hasCode="true" android:extractNativeLibs="true">
         <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="CellularPro 信令导出 · 测试计划 · 入口补全" />
+        <meta-data android:name="xposeddescription" android:value="CellularPro 会员功能解锁 · 信令导出 · 测试计划" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposedscope" />
     </application>

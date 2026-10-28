@@ -34,12 +34,19 @@ public class Main extends XposedModule {
     static final String CERT_B64 = "MIICxzCCAa+gAwIBAgIEFrQwGzANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDEwhKZXJzZXlIbzAgFw0xNDA4MTgwODM2NDlaGA8yMTEzMDcyNTA4MzY0OVowEzERMA8GA1UEAxMISmVyc2V5SG8wggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDD8kzu5Q7Iw5kg7S6ohHX6T/YgNXSoE6qufnRsC+asvyogSlx4NQCCSfXp4WUhn2oqSTpfwHuA3L4wU4ugY0kBkEmqt9f5Ll553KdO3p2fOkVZhjltZPs/vAT9iOv/FSZaGmvPaPRIkTjW4uXUL0nt+qH2Upwda/JZl6kJAgErKjMCE83TZsoTwGq2a9JiteesGIS9S9vjHLzvV5w+5+Nrn8r6baWuxLZGo8sP2T2DtoHlCg7NtPlc53t7Avrgs336wTpYniUHCG3PveW/AaMEddUyxje6GxBExVqTkHx4gtQysGHIXEDF9U6/rBDSYdKiFtpUO8uIk54Nt3xD0E5vAgMBAAGjITAfMB0GA1UdDgQWBBQgpnjRtpTU+sF3urgNAUKdVutwIjANBgkqhkiG9w0BAQsFAAOCAQEAsvNKBV7J7GX2pZ9/dHW3FcOckb04OTAHOrjS5BOx/1EJIQcXJHFH5RUFtNIfaltQKxbjmkGlvx3VB/vSrai8COPUMgB9eSYSOxnC8DnUusy60ekNF1O7I/pAxWAVoSC+/TyxCmE0oz9QonO9ZjpFvqvhLySHoSb97sEgta+iHcNuxQomD6EeAdXN/Afl0tCWcY6P1HaJhYVnUH+uuujyBIrwcnXOBktTdgYSzFcwPH1rCu0z2iZG+NqloR/BWrnAbfZUbrVgjnocTUvsAIFU9zO4516xjv43uzbAWGNthxSDTfblxkueMbZ9PeGPMyg/UMF8KuzsazrcXwmwxT5cSw==";
 
     static volatile Map<String, String> sStrings = new HashMap<String, String>();
+    // 启动阶段不许撒谎：native 在初始化时会问同一批谓词，答错就黑屏。
+    // 等界面起来之后再接管会员身份。
+    static volatile boolean sLate = false;
     static int sStackN = 0;
     static volatile long sArmUntil = 0L;
+    static volatile long sTrUntil = 0L;
+    static boolean sOffAll = false;
     // 信令行缓存：直接从 TextView.setText 里攒，不碰 native
     static final java.util.ArrayList<String[]> sSig = new java.util.ArrayList<>();
     static String[] sSigPend = null;
     static android.app.Activity sAct = null;
+    static boolean sMemDone = false;
+    static String sServerCfg = null;
     private static boolean sInit = false;
     private volatile SigningInfo sSigningInfo;
 
@@ -59,22 +66,19 @@ public class Main extends XposedModule {
         }
         final ClassLoader cl = tmp;
         log(Log.INFO, TAG, "loaded pkg=" + param.getPackageName() + " cl=" + cl);
-        safe("flags", () -> forceMemberFlags(cl));
-        safe("native", () -> nativePredicates(cl));
-        safe("prefs", () -> hookPrefs(cl));
-        safe("web", () -> hookWeb(cl));
-        safe("cv", () -> hookCanvas(cl));
-        safe("res", () -> resProbe(cl));
-        safe("text", () -> textProbe(cl));
-        safe("ge", () -> geProbe(cl));
-        safe("exp", () -> exportProbe(cl));
+                safe("lim", () -> limitProbe(cl));
+        safe("en", () -> forceEnableLocks(cl));
+        safe("en2", () -> forceEnableLocks2(cl));
+        safe("direct", () -> yh1Direct(cl));
+        safe("sm", () -> scopedMember(cl));
+
+        safe("lt", () -> lockTrace(cl));
+
+        safe("sp5g", () -> forceSupport5G(cl));
         safe("entry", () -> entryUnlock(cl));
-        // safe("fld", () -> fieldProbe(cl)); // 只在需要摊开字段时打开
-        safe("cry", () -> cryptoProbe(cl));
-        safe("tr-ge", () -> traceNative(cl, "A0B0.ge", true));
+        safe("tv", () -> textProbe(cl));
         safe("exp-bind", () -> exportBind(cl));
-    safe("tr-mon", () -> traceNative(cl, "make.more.r2d2.cellular_pro.activity.MonitorActivity", false));
-        safe("tr-sig", () -> traceNative(cl, "make.more.r2d2.cellular_pro.fragment.FragmentSignal", false));
+    safe("native", () -> loadNative());
     }
 
     interface Step { void run() throws Throwable; }
@@ -185,6 +189,7 @@ public class Main extends XposedModule {
     // -------------------------------------------------------------- okhttp
 
     static void append(String path, String text) {
+        try { android.util.Log.i(TAG, String.valueOf(text).trim()); } catch (Throwable ignored) {}
         try {
             File f = new File(path);
             File d = f.getParentFile();
@@ -896,6 +901,248 @@ public class Main extends XposedModule {
         return sb.toString();
     }
 
+    // ------------------------------------------------------- native 探针
+    private static native String nativeProbe();
+    private static native void nativeMark(int tag);
+
+    private static String moduleApkPath() {
+        // 0) root 侧写下的路径（最稳）
+        try {
+            java.io.File f = new java.io.File(EXT_DIR + "/module_path.txt");
+            if (f.exists()) {
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+                String p0 = r.readLine();
+                r.close();
+                if (p0 != null && p0.trim().endsWith(".apk")) return p0.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        // 1) 从类加载器里挖 APK 路径
+        try {
+            ClassLoader cl = Main.class.getClassLoader();
+            java.lang.reflect.Field pf = null;
+            for (Class<?> c = cl.getClass(); c != null; c = c.getSuperclass()) {
+                try {
+                    pf = c.getDeclaredField("pathList");
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (pf != null) {
+                pf.setAccessible(true);
+                Object pathList = pf.get(cl);
+                java.lang.reflect.Field ef = pathList.getClass().getDeclaredField("dexElements");
+                ef.setAccessible(true);
+                Object[] elems = (Object[]) ef.get(pathList);
+                for (int i = 0; i < elems.length; i++) {
+                    java.lang.reflect.Field fpath = elems[i].getClass().getDeclaredField("path");
+                    fpath.setAccessible(true);
+                    String p = String.valueOf(fpath.get(elems[i]));
+                    if (p.contains("ldxm666") && p.endsWith(".apk")) return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // 2) 包管理器
+        try {
+            android.content.Context c = appCtx();
+            if (c != null) {
+                android.content.pm.ApplicationInfo ai = c.getPackageManager()
+                        .getApplicationInfo("io.github.ldxm666.cellularpro", 0);
+                if (ai.sourceDir != null) return ai.sourceDir;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void loadNative() {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                for (int i = 0; i < 200; i++) {
+                    if (appCtx() != null) break;
+                    try { Thread.sleep(50); } catch (Throwable ignored) {}
+                }
+                loadNativeNow();
+            }
+        }, "cp-native");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void loadNativeNow() {
+        try {
+            String apk = moduleApkPath();
+            note("NATIVE apk=" + apk, null);
+            if (apk == null) return;
+            // 优先用本进程自己的 lib 目录（root 已把 so 放进去，命名空间允许）
+            String selfDir = appCtx() == null ? null : appCtx().getApplicationInfo().nativeLibraryDir;
+            java.io.File self = selfDir == null ? null : new java.io.File(selfDir, "libcpuhook.so");
+            if (self != null && self.exists()) {
+                System.load(self.getAbsolutePath());
+            } else {
+                String dir = apk.substring(0, apk.lastIndexOf('/')) + "/lib/arm64";
+                System.load(dir + "/libcpuhook.so");
+            }
+            if ("1".equals(sStrings.get("hook"))) {
+                note("NATIVE " + nativeProbe(), null);
+            } else {
+                note("NATIVE loaded (hook off)", null);
+            }
+        } catch (Throwable t) {
+            note("NATIVE load fail " + t, null);
+        }
+    }
+
+    // ------------------------------------------------------- 内存补丁
+    // flags: mempatch=<hex偏移>:<hex字节>[:<lib名>]   例：mempatch=0x4fa6b0:01000000
+    // 在目标 so 映射出来后写入，用于改 VM 的成员状态全局，不落盘、文件哈希不变。
+    private static long moduleBase(String lib) {
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"));
+            String line;
+            long best = -1L;
+            while ((line = r.readLine()) != null) {
+                if (line.indexOf(lib) < 0) continue;
+                int i = line.indexOf('-');
+                if (i <= 0) continue;
+                long st = Long.parseLong(line.substring(0, i).trim(), 16);
+                if (best < 0 || st < best) best = st;   // 取最低映射（offset 0 的那段）
+            }
+            if (best > 0) {
+                r.close();
+                return best;
+            }
+            r.close();
+        } catch (Throwable ignored) {
+        }
+        return -1L;
+    }
+
+    private static byte[] hexBytes(String s) {
+        int n = s.length() / 2;
+        byte[] out = new byte[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static boolean writeMem(long addr, byte[] data) {
+        try {
+            java.io.RandomAccessFile f = new java.io.RandomAccessFile("/proc/self/mem", "rw");
+            f.seek(addr);
+            f.write(data);
+            f.close();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void memPatch(ClassLoader cl) {
+        final String spec = sStrings.get("mempatch");
+        if (spec == null || spec.length() == 0) return;
+        final String[] parts = spec.split(":");
+        if (parts.length < 2) {
+            note("MEMPATCH bad spec " + spec, null);
+            return;
+        }
+        final String lib = parts.length > 2 ? parts[2] : "libQualcommAdapter.so";
+        final long off = Long.parseLong(parts[0].replace("0x", ""), 16);
+        final byte[] data = hexBytes(parts[1]);
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                for (int i = 0; i < 200; i++) {
+                    long base = moduleBase(lib);
+                    if (base > 0) {
+                        long addr = base + off;
+                        boolean ok = writeMem(addr, data);
+                        note("MEMPATCH " + lib + "+0x" + Long.toHexString(off) + " @" + Long.toHexString(addr)
+                                + " -> " + (ok ? "ok" : "fail"), null);
+                        // SELinux 通常不许 app 写自己的 mem，落一份请求给 root 侧执行
+                        try {
+                            android.content.Context c = appCtx();
+                            java.io.File f = new java.io.File(c.getExternalFilesDir(null), "mem.req");
+                            String req = "pid=" + android.os.Process.myPid()
+                                    + " addr=" + addr
+                                    + " base=" + Long.toHexString(base)
+                                    + " off=" + Long.toHexString(off)
+                                    + " data=" + parts[1]
+                                    + " lib=" + lib + "\n";
+                            java.io.FileOutputStream o = new java.io.FileOutputStream(f);
+                            o.write(req.getBytes("UTF-8"));
+                            o.close();
+                            note("MEMPATCH request -> " + f.getAbsolutePath(), null);
+                        } catch (Throwable ignored) {
+                        }
+                        return;
+                    }
+                    try {
+                        Thread.sleep(50);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                note("MEMPATCH lib not found " + lib, null);
+            }
+        }, "cp-mempatch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ------------------------------------------------------- prefs 读取探针
+    private void prefsProbe(ClassLoader cl) {
+        try {
+            Class<?> sp = Class.forName("android.app.SharedPreferencesImpl", false, cl);
+            int n = 0;
+            for (final Method m : sp.getDeclaredMethods()) {
+                String nm = m.getName();
+                if (!(nm.equals("getString") || nm.equals("getBoolean") || nm.equals("getInt") || nm.equals("getLong"))) continue;
+                if (m.getParameterCount() != 2) continue;
+                hook(m).setId("cp-pref-" + nm).intercept(chain -> {
+                    Object r = chain.proceed();
+                    String ks = String.valueOf(chain.getArg(0));
+                    if ("server_config".equals(ks) && r instanceof String) sServerCfg = (String) r;
+                    if ("check_grant_complete".equals(ks) && sServerCfg != null && "1".equals(sStrings.get("grantswap"))) {
+                        note("PREF swap check_grant_complete -> server_config", null);
+                        return sServerCfg;
+                    }
+                    String vs = String.valueOf(r);
+                    if (vs.length() > 46) vs = vs.substring(0, 46);
+                    note("PREF " + ks + " = " + vs, null);
+                    return r;
+                });
+                n++;
+            }
+            append(FLAG_LOG, "prefs probe hooks=" + n + "\n");
+        } catch (Throwable t) {
+            append(FLAG_LOG, "prefs probe failed " + t + "\n");
+        }
+    }
+
+    // 上行报文里 af=false 表示无有效购买，同长度改成 true+空格，JSON 仍合法
+    private int reqForge(byte[] b) {
+        byte[] pat;
+        byte[] rep;
+        try {
+            pat = "\"af\":false".getBytes("UTF-8");
+            rep = "\"af\":true ".getBytes("UTF-8");
+        } catch (Throwable t) {
+            return 0;
+        }
+        int hits = 0;
+        outer:
+        for (int i = 0; i + pat.length <= b.length; i++) {
+            for (int j = 0; j < pat.length; j++) {
+                if (b[i + j] != pat[j]) continue outer;
+            }
+            for (int j = 0; j < rep.length; j++) b[i + j] = rep[j];
+            hits++;
+            i += pat.length - 1;
+        }
+        if (hits > 0) note("REQFORGE af=true x" + hits, null);
+        return hits;
+    }
     private void cryptoProbe(ClassLoader cl) {
         int n = 0;
         try {
@@ -905,12 +1152,29 @@ public class Main extends XposedModule {
                 final Class<?>[] pt = m.getParameterTypes();
                 if (pt.length != 1 || pt[0] != byte[].class) continue;
                 hook(m).setId("cp-crypto").intercept(chain -> {
+                    if (!sNatOk) loadNat();
                     byte[] in = (byte[]) chain.getArg(0);
-                    Object r = chain.proceed();
+                    Object[] newArgs = null;
+                    if (in != null && "1".equals(sStrings.get("reqforge"))) {
+                        try {
+                            CipherHolder h0 = cipherState(chain.getThisObject());
+                            if (h0.mode == 1) {
+                                byte[] cp = in.clone();
+                                if (reqForge(cp) > 0) {
+                                    java.util.List<Object> la = new java.util.ArrayList<Object>(chain.getArgs());
+                                    la.set(0, cp);
+                                    newArgs = la.toArray();
+                                    in = cp;
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    Object r = (newArgs != null) ? chain.proceedWith(newArgs) : chain.proceed();
                     CipherHolder h = cipherState(chain.getThisObject());
                     String dir = h.mode == 2 ? "DEC" : (h.mode == 1 ? "ENC" : "?");
                     String plain = "DEC".equals(dir) ? printable((byte[]) r) : printable(in);
-                    note("CRY " + dir + " alg=" + h.alg + " in=" + printable(in) + " => " + printable((byte[]) r), null);
+                    note("CRY " + dir + " len=" + in.length + " alg=" + h.alg + " in=" + printable(in) + " => " + printable((byte[]) r), null);
                     if ("DEC".equals(dir)) {
                         lastPlain = plain;
                         Object out = forgeResponse(r);
@@ -922,6 +1186,36 @@ public class Main extends XposedModule {
             }
         } catch (Throwable t) {
             append(FLAG_LOG, "cryptoProbe failed " + t + "\n");
+        }
+        try {
+            Class<?> sks = Class.forName("javax.crypto.spec.SecretKeySpec", false, cl);
+            hook(sks.getDeclaredMethod("getEncoded")).setId("cp-key").intercept(chain -> {
+                Object r = chain.proceed();
+                if (r instanceof byte[]) {
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : (byte[]) r) sb.append(String.format("%02x", b));
+                    note("KEY " + sb, null);
+                }
+                return r;
+            });
+            n++;
+        } catch (Throwable t) {
+            append(FLAG_LOG, "key probe failed " + t + "\n");
+        }
+        try {
+            Class<?> ips = Class.forName("javax.crypto.spec.IvParameterSpec", false, cl);
+            hook(ips.getDeclaredMethod("getIV")).setId("cp-iv").intercept(chain -> {
+                Object r = chain.proceed();
+                if (r instanceof byte[]) {
+                    StringBuilder sb = new StringBuilder();
+                    for (byte b : (byte[]) r) sb.append(String.format("%02x", b));
+                    note("IV " + sb, null);
+                }
+                return r;
+            });
+            n++;
+        } catch (Throwable t) {
+            append(FLAG_LOG, "iv probe failed " + t + "\n");
         }
         append(FLAG_LOG, "crypto probe hooks=" + n + "\n");
     }
@@ -949,12 +1243,31 @@ public class Main extends XposedModule {
             }
         }
         out = forgeConfig(out);
+        out = forgeResults(out);
+        if (out.indexOf("\"items\"") >= 0 && "1".equals(sStrings.get("itemsforge"))) {
+            String o2 = out.replace("\"af\":false", "\"af\":true").replace("\"af\": false", "\"af\": true");
+            if (!o2.equals(out)) {
+                note("FORGE items af=true", null);
+                out = o2;
+            }
+        }
         if (out.equals(s)) return null;
         try {
             return out.getBytes("UTF-8");
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    // 授权响应里的 results 是密文载荷：解密钩子在我们手里，直接换成自备明文
+    private String forgeResults(String s) {
+        if (s == null || s.indexOf("\"results\"") < 0) return s;
+        if (!"1".equals(sStrings.get("resforge"))) return s;
+        String rep = sStrings.get("respayload");
+        if (rep == null || rep.length() == 0) rep = "e30=";
+        String o = s.replaceAll("\"results\":\"[^\"]*\"", "\"results\":\"" + rep + "\"");
+        if (!o.equals(s)) note("FORGE results -> " + rep, null);
+        return o;
     }
 
     // exit.policy / xpose_check / az 反 hook 名单：一律改成不动作
@@ -1302,6 +1615,156 @@ public class Main extends XposedModule {
         }
     }
 
+    // 把模块 APK 里的 libcpmem.so 解出来加载到目标进程
+    static boolean sNatOk = false;
+
+    private void loadNat() {
+        if (sNatOk) return;
+        try {
+            android.content.Context c = appCtx();
+            if (c == null) { note("NAT no ctx", null); return; }
+            String self = c.getPackageManager()
+                    .getApplicationInfo("io.github.ldxm666.cellularpro", 0).sourceDir;
+            java.util.zip.ZipFile z = new java.util.zip.ZipFile(self);
+            java.util.zip.ZipEntry e = z.getEntry("lib/arm64-v8a/libcpmem.so");
+            if (e == null) {
+                note("NAT so missing in apk", null);
+                z.close();
+                return;
+            }
+            java.io.File out = new java.io.File(c.getCacheDir(), "libcpmem.so");
+            java.io.InputStream in = z.getInputStream(e);
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+            fo.close();
+            in.close();
+            z.close();
+            System.load(out.getAbsolutePath());
+            sNatOk = true;
+            applyMemberPatch();
+            note("NAT loaded, base=" + Long.toHexString(Nat.base("libQualcommAdapter.so")), null);
+        } catch (Throwable t) {
+            note("NAT fail " + t, null);
+        }
+    }
+
+    // 会员判定函数：文件偏移 0xf0ed4，原 prologue 改成 mov w0,#1; ret
+    private void applyMemberPatch() {
+        try {
+            long base = Nat.base("libQualcommAdapter.so");
+            if (base == 0L) {
+                note("PATCH no base", null);
+                return;
+            }
+            long addr = base + 0xf0ed4L;
+            String cur = hex(Nat.read(addr, 8), 8);
+            note("PATCH " + Long.toHexString(addr) + " cur=" + cur, null);
+            if ("20008052c0035fd6".equals(cur)) {
+                note("PATCH already applied", null);
+                return;
+            }
+            if (!"ff8301d1f32300f9".equals(cur)) {
+                note("PATCH skip, unexpected bytes", null);
+                return;
+            }
+            byte[] code = new byte[] { 0x20, 0x00, (byte) 0x80, 0x52, (byte) 0xc0, 0x03, 0x5f, (byte) 0xd6 };
+            boolean ok = Nat.write(addr, code);
+            note("PATCH write ok=" + ok + " now=" + hex(Nat.read(addr, 8), 8), null);
+        } catch (Throwable t) {
+            note("PATCH fail " + t, null);
+        }
+    }
+
+    // ------------------------------------------------------------ 进程内内存工具
+    // 只依赖 /proc/self/mem，不需要 root、不需要额外 so。读写都走内核，绕过页权限。
+    private static long libBase(String name) {
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.indexOf(name) < 0) continue;
+                int dash = line.indexOf('-');
+                if (dash <= 0) continue;
+                long a = Long.parseLong(line.substring(0, dash).trim(), 16);
+                r.close();
+                return a;
+            }
+            r.close();
+        } catch (Throwable t) {
+            append(FLAG_LOG, "maps fail " + t + "\n");
+        }
+        return 0L;
+    }
+
+    private static byte[] memRead(long addr, int len) {
+        java.io.RandomAccessFile f = null;
+        try {
+            f = new java.io.RandomAccessFile("/proc/self/mem", "rw");
+            f.seek(addr);
+            byte[] b = new byte[len];
+            f.readFully(b);
+            return b;
+        } catch (Throwable t) {
+            append(FLAG_LOG, "memread fail " + Long.toHexString(addr) + " " + t + "\n");
+            return null;
+        } finally {
+            try { if (f != null) f.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private boolean memWrite(long addr, byte[] data) {
+        java.io.RandomAccessFile f = null;
+        try {
+            f = new java.io.RandomAccessFile("/proc/self/mem", "rws");
+            f.seek(addr);
+            f.write(data);
+            return true;
+        } catch (Throwable t) {
+            note("memwrite fail " + t, null);
+            return false;
+        } finally {
+            try { if (f != null) f.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String hex(byte[] b, int max) {
+        if (b == null) return "null";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < b.length && i < max; i++) sb.append(String.format("%02x", b[i]));
+        return sb.toString();
+    }
+
+    // 启动时按 flags 执行：memdump=0xADDR:0xLEN  mempoke=0xADDR:hexbytes  libbase=1
+    private void memTool() {
+        try {
+            String lb = sStrings.get("libbase");
+            if ("1".equals(lb)) {
+                long base = libBase("libQualcommAdapter.so");
+                note("LIBBASE libQualcommAdapter=" + Long.toHexString(base)
+                        + " magic=" + hex(memRead(base, 8), 8), null);
+            }
+            String d = sStrings.get("memdump");
+            if (d != null && d.indexOf(':') > 0) {
+                long a = Long.parseLong(d.substring(0, d.indexOf(':')).trim().replace("0x", ""), 16);
+                int n = Integer.parseInt(d.substring(d.indexOf(':') + 1).trim().replace("0x", ""), 16);
+                note("MEMDUMP " + Long.toHexString(a) + " len=" + n + " = " + hex(memRead(a, n), n), null);
+            }
+            String pk = sStrings.get("mempoke");
+            if (pk != null && pk.indexOf(':') > 0) {
+                long a = Long.parseLong(pk.substring(0, pk.indexOf(':')).trim().replace("0x", ""), 16);
+                String hs = pk.substring(pk.indexOf(':') + 1).trim();
+                byte[] b = new byte[hs.length() / 2];
+                for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(hs.substring(i * 2, i * 2 + 2), 16);
+                boolean ok = memWrite(a, b);
+                note("MEMPOKE " + Long.toHexString(a) + " ok=" + ok + " now=" + hex(memRead(a, b.length), b.length), null);
+            }
+        } catch (Throwable t) {
+            note("memtool fail " + t, null);
+        }
+    }
+
     private void exportBind(final ClassLoader cl) {
         try {
             final Class<?> mon = Class.forName("make.more.r2d2.cellular_pro.activity.MonitorActivity", false, cl);
@@ -1311,6 +1774,7 @@ public class Main extends XposedModule {
                     Object r = chain.proceed();
                     try {
                         sAct = (android.app.Activity) chain.getThisObject();
+                        if (!sMemDone) { sMemDone = true; loadNat(); memTool(); }
                         bindExport((android.app.Activity) chain.getThisObject());
                     } catch (Throwable ignored) {
                     }
@@ -1323,7 +1787,35 @@ public class Main extends XposedModule {
         }
     }
 
+    // hook 拦截读取有竞态（app 可能在模块装钩子之前就读过 more_settings），落盘才稳。
+    // 模块代码跑在 app 进程里，UID 就是 app 自己，写自己的 SharedPreferences 不受 SELinux 限制。
+    private void persistSettings(android.app.Activity a) {
+        try {
+            android.content.SharedPreferences sp = a.getSharedPreferences(TARGET, 0);
+            String cur = sp.getString("more_settings", null);
+            if (cur == null) {
+                append(FLAG_LOG, "SP5G persist: no more_settings key\n");
+                return;
+            }
+            String v = cur;
+            if (v.contains("\"support5GLock\":false")) v = v.replace("\"support5GLock\":false", "\"support5GLock\":true");
+            if (v.contains("\"supportWdcmaGsmLock\":false")) v = v.replace("\"supportWdcmaGsmLock\":false", "\"supportWdcmaGsmLock\":true");
+            if (v.contains("\"dci_mode\":1")) v = v.replace("\"dci_mode\":1", "\"dci_mode\":0");
+            if (v.contains("\"write_dci_mode\":1")) v = v.replace("\"write_dci_mode\":1", "\"write_dci_mode\":0");
+            if (!v.equals(cur)) {
+                sp.edit().putString("more_settings", v).commit();
+                append(FLAG_LOG, "SP5G PERSISTED dci0=" + v.contains("\"dci_mode\":0")
+                        + " 5gT=" + v.contains("\"support5GLock\":true") + "\n");
+            } else {
+                append(FLAG_LOG, "SP5G persist: already ok dci0=" + v.contains("\"dci_mode\":0") + "\n");
+            }
+        } catch (Throwable t) {
+            append(FLAG_LOG, "SP5G persist fail " + t + "\n");
+        }
+    }
+
     private void bindExport(final android.app.Activity a) {
+        persistSettings(a);
         try {
             final int id = a.getResources().getIdentifier("btn_export", "id", a.getPackageName());
             if (id == 0) return;
@@ -1360,6 +1852,9 @@ public class Main extends XposedModule {
                     if (nm.equals("btn_export")) {
                         exportSignalNative();
                         return null;   // 整段 native 会员校验不执行
+                    }
+                    if (nm.equals("cs") || nm.equals("ce")) {
+                        try { nativeMark(1); } catch (Throwable ignored) {}
                     }
                     if (nm.equals("btn_task")) {
                         launch("make.more.r2d2.cellular_pro.test.activity.TestPlanActivity");
@@ -1606,6 +2101,21 @@ public class Main extends XposedModule {
                 final String key = "ge." + m.getName() + "/" + m.getReturnType().getSimpleName();
                 try {
                     hook(m).setId("cp-ge-" + m.getName()).intercept(chain -> {
+                        if (m.getReturnType() == boolean.class && sLate) {
+                            String fl = sStrings.get("force");
+                            if (fl != null) {
+                                String[] ps = fl.split(",");
+                                for (int i = 0; i < ps.length; i++) {
+                                    String q = ps[i].trim();
+                                    boolean neg = q.startsWith("!");
+                                    if (neg) q = q.substring(1);
+                                    if (q.equals(m.getName())) {
+                                        note("FORCE " + key + " -> " + (!neg), Boolean.valueOf(!neg));
+                                        return Boolean.valueOf(!neg);
+                                    }
+                                }
+                            }
+                        }
                         Object r;
                         try {
                             r = chain.proceed();
@@ -1624,6 +2134,198 @@ public class Main extends XposedModule {
             append(FLAG_LOG, "ge probe failed " + t + "\n");
         }
         append(FLAG_LOG, "ge probe hooks=" + n + "\n");
+    }
+
+    // ------------------------------------------------------- 云端配置探针
+    // ge.bt() 返回 k62（云端配置 bean），测试时长就从它身上读。先把字段值看清楚。
+    private void cfgProbe(ClassLoader cl) {
+        try {
+            final Class<?> k62 = Class.forName("A0B0.k62", false, cl);
+            Class<?> ge = Class.forName("A0B0.ge", false, cl);
+            for (final Method m : ge.getDeclaredMethods()) {
+                if (m.getReturnType() != k62) continue;
+                if (!"bt".equals(m.getName())) continue;
+                hook(m).setId("cp-cfg-bt").intercept(chain -> {
+                    Object r = chain.proceed();
+                    if (r != null) {
+                        StringBuilder sb = new StringBuilder("CFG");
+                        String[] fs = {"ag", "ah", "ak", "au", "aa", "ao", "ap", "aq"};
+                        for (int i = 0; i < fs.length; i++) {
+                            try {
+                                java.lang.reflect.Field fd = k62.getField(fs[i]);
+                                sb.append(' ').append(fs[i]).append('=').append(fd.get(r));
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        note(sb.toString(), null);
+                    }
+                    return r;
+                });
+                append(FLAG_LOG, "cfg probe hooked bt\n");
+            }
+        } catch (Throwable t) {
+            append(FLAG_LOG, "cfg probe failed " + t + "\n");
+        }
+    }
+
+    // ------------------------------------------------------- 试用次数上限
+    // 信令详情前两次能看，第三次弹会员：闸是 FragmentSignal 的计数对上上限。
+    // ak() = 已用次数，an() = 允许次数，ao(int) = 写次数。把上限拉到 MAX 即可。
+    // 锁网/锁频点入口追踪：只记录，不改行为，用 trace=1 打开
+    // more_settings 里 support5GLock/supportWdcmaGsmLock 是 false，锁 NR 小区因此不下发。
+    // 不能改 app 私有目录（SELinux ksu 域无权写），所以在读取时就地改写。
+    private void forceSupport5G(ClassLoader cl) {
+        try {
+            Class<?> impl = Class.forName("android.app.SharedPreferencesImpl", false, null);
+            java.lang.reflect.Method gs = impl.getDeclaredMethod("getString", String.class, String.class);
+            gs.setAccessible(true);
+            hook(gs).setId("cp-sp5g").intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    Object k = chain.getArg(0);
+                    if ("more_settings".equals(k) && r instanceof String) {
+                        String v = (String) r;
+                        if (v.contains("\"support5GLock\":false") || v.contains("\"supportWdcmaGsmLock\":false")
+                                || v.contains("\"dci_mode\":1") || v.contains("\"write_dci_mode\":1")) {
+                            v = v.replace("\"support5GLock\":false", "\"support5GLock\":true")
+                                 .replace("\"supportWdcmaGsmLock\":false", "\"supportWdcmaGsmLock\":true")
+                                 .replace("\"dci_mode\":1", "\"dci_mode\":0")
+                                 .replace("\"write_dci_mode\":1", "\"write_dci_mode\":0");
+                            append(FLAG_LOG, "SP5G patched more_settings len=" + v.length()
+                                    + " dci0=" + v.contains("\"dci_mode\":0")
+                                    + " 5gT=" + v.contains("\"support5GLock\":true")
+                                    + " hadDci1=" + ((String) r).contains("\"dci_mode\":1") + "\n");
+                            return v;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                return r;
+            });
+            append(FLAG_LOG, "SP5G hook ok\n");
+        } catch (Throwable t) {
+            append(FLAG_LOG, "SP5G fail " + t + "\n");
+        }
+    }
+    // 锁命令全链路追踪：在 FragmentLock.cbox_lock* 调用栈内，记录 ge / FragmentLock 每次方法进出
+    private void lockTrace(ClassLoader cl) {
+        final String[] targets = {"make.more.r2d2.cellular_pro.fragment.FragmentLock", "make.more.r2d2.cellular_pro.fragment.FragmentLock$az", "A0B0.ge"};
+        int n = 0;
+        for (String cn : targets) {
+            try {
+                Class<?> c = Class.forName(cn, false, cl);
+                String shortName = cn.substring(cn.lastIndexOf('.') + 1);
+                for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                    if (m.isSynthetic() || m.isBridge()) continue;
+                    String mn = m.getName();
+                    if (mn.equals("equals") || mn.equals("hashCode") || mn.equals("toString")) continue;
+                    if (mn.startsWith("cbox_lock") || mn.startsWith("tv_lte_lock")) continue;
+                    final String id = shortName + "." + mn;
+                    try {
+                        m.setAccessible(true);
+                        hook(m).setId("cp-lt-" + (n++)).intercept(chain -> {
+                            boolean inScope = inLockScope();
+                            if (inScope) sTrUntil = System.currentTimeMillis() + 12000L;
+                            if (!inScope && System.currentTimeMillis() > sTrUntil) return chain.proceed();
+                            Object[] a = chain.getArgs().toArray();
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < a.length; i++) {
+                                if (i > 0) sb.append(',');
+                                sb.append(a[i]);
+                            }
+                            Object r;
+                            try {
+                                r = chain.proceed();
+                            } catch (Throwable t) {
+                                append(FLAG_LOG, "TR " + id + "(" + sb + ") THROW " + t + "\n");
+                                throw t;
+                            }
+                            append(FLAG_LOG, "TR " + id + "(" + sb + ") -> " + r + "\n");
+                            if (id.endsWith("showWarningDialog") || id.endsWith("doAction")) {
+                                java.io.StringWriter sw = new java.io.StringWriter();
+                                new Throwable().printStackTrace(new java.io.PrintWriter(sw));
+                                append(FLAG_LOG, "STK " + id + "\n" + sw + "\n");
+                            }
+                            return r;
+                        });
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable t) {
+                append(FLAG_LOG, "lockTrace " + cn + " FAIL " + t + "\n");
+            }
+        }
+        append(FLAG_LOG, "lockTrace hooks=" + n + "\n");
+    }
+    private void traceLockClasses(ClassLoader cl) {
+        try {
+            java.lang.reflect.Method lc = ClassLoader.class.getDeclaredMethod("loadClass", String.class);
+            hook(lc).setId("cp-cl-trace").intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    if ("1".equals(sStrings.get("trace"))) {
+                        String n = String.valueOf(chain.getArg(0));
+                        String ln = n.toLowerCase();
+                        if (ln.contains("lock") || ln.contains("band") || ln.contains("freq") || ln.contains("pci")) {
+                            note("CLASS " + n, null);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                return r;
+            });
+        } catch (Throwable t) {
+            note("traceLock failed " + t, null);
+        }
+    }
+    // 会员提示弹窗出现时，把调用栈打出来，定位门禁所在方法
+    private void dialogProbe(ClassLoader cl) {
+        try {
+            Class<?> ad = Class.forName("android.app.Dialog", false, cl);
+            java.lang.reflect.Method show = ad.getDeclaredMethod("show");
+            hook(show).setId("cp-dlg2").intercept(chain -> {
+                try {
+                    StackTraceElement[] st = new Throwable().getStackTrace();
+                    StringBuilder sb = new StringBuilder("DLG");
+                    for (int i = 1; i < st.length && i < 14; i++) {
+                        sb.append(" <- ").append(st[i].getClassName()).append('.').append(st[i].getMethodName());
+                    }
+                    note(sb.toString(), null);
+                } catch (Throwable ignored) {
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) {
+            note("dlg hook fail " + t, null);
+        }
+    }
+    private void limitProbe(ClassLoader cl) {
+        int n = 0;
+        try {
+            Class<?> fs = Class.forName("make.more.r2d2.cellular_pro.fragment.FragmentSignal", false, cl);
+            for (final Method m : fs.getDeclaredMethods()) {
+                String nm = m.getName();
+                boolean isLimit = "an".equals(nm);
+                boolean isCount = "ak".equals(nm);
+                if (!isLimit && !isCount) continue;
+                if (m.getReturnType() != int.class) continue;
+                int pc = m.getParameterCount();
+                if (pc != 0 && !(pc == 1 && m.getParameterTypes()[0].isAssignableFrom(fs))) continue;
+                final int val = isLimit ? Integer.MAX_VALUE : 0;
+                try {
+                    m.setAccessible(true);
+                    hook(m).setId("cp-lim-" + nm).intercept(chain -> {
+                        note("LIMIT " + nm + " -> " + val, null);
+                        return Integer.valueOf(val);
+                    });
+                    n++;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            append(FLAG_LOG, "limit probe failed " + t + "\n");
+        }
+        append(FLAG_LOG, "limit probe hooks=" + n + "\n");
     }
 
     // ---------------------------------------------------------------- dump
@@ -1647,5 +2349,309 @@ public class Main extends XposedModule {
             }
         }
     }
+    final java.util.Set<String> sSeenCls = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    void hookClickListeners(ClassLoader cl) {
+        try {
+            Class<?> vc = Class.forName("android.view.View", false, cl);
+            Class<?> lc = Class.forName("android.view.View$OnClickListener", false, cl);
+            Method m = vc.getDeclaredMethod("setOnClickListener", lc);
+            hook(m).setId("cp-clk").intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    android.view.View v = (android.view.View) chain.getThisObject();
+                    String id;
+                    try { id = v.getResources().getResourceEntryName(v.getId()); }
+                    catch (Throwable t) { id = "0x" + Integer.toHexString(v.getId()); }
+                    Object l = chain.getArg(0);
+                    note("CLK " + id + " <- " + (l == null ? "null" : l.getClass().getName()), null);
+                } catch (Throwable t) { note("CLK err " + t, null); }
+                return r;
+            });
+        } catch (Throwable t) { note("clk ERR " + t, null); }
+    }
+
+    void dumpPkg(ClassLoader cl) {
+        try {
+            Method m = ClassLoader.class.getDeclaredMethod("loadClass", String.class);
+            hook(m).setId("cp-dumppkg").intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    Object a = chain.getArg(0);
+                    String n = a == null ? null : a.toString();
+                    if (n != null && n.startsWith("make.more.r2d2") && sSeenCls.add(n)) note("C " + n, null);
+                } catch (Throwable t) {}
+                return r;
+            });
+        } catch (Throwable t) { note("dumppkg ERR " + t, null); }
+    }
+
+    void probeLockListener(ClassLoader cl) {
+        try {
+            Class<?> c = Class.forName("A0B0.yh1", false, cl);
+            StringBuilder fb = new StringBuilder();
+            for (Field f : c.getDeclaredFields()) fb.append(f.getName()).append(':').append(f.getType().getSimpleName()).append(' ');
+            note("YH1F " + fb, null);
+            StringBuilder mb = new StringBuilder();
+            for (Method m : c.getDeclaredMethods()) mb.append(m.getName()).append('/').append(m.getParameterCount()).append(' ');
+            note("YH1M " + mb, null);
+            int n = 0;
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getParameterCount() == 1 && m.getParameterTypes()[0].getName().equals("android.view.View")) {
+                    hook(m).setId("cp-yh1-" + m.getName()).intercept(chain -> {
+                        String id = "?";
+                        try {
+                            android.view.View v = (android.view.View) chain.getArg(0);
+                            id = v.getResources().getResourceEntryName(v.getId());
+                        } catch (Throwable t) {}
+                        note("YH1CLICK " + m.getName() + " " + id, null);
+                        return chain.proceed();
+                    });
+                    n++;
+                }
+            }
+            note("YH1 hooks=" + n, null);
+        } catch (Throwable t) { note("yh1 ERR " + t, null); }
+    }
+
+    void probeYh1Handler(ClassLoader cl) {
+        try {
+            final Class<?> c = Class.forName("A0B0.yh1", false, cl);
+            Method oc = null;
+            for (Method mm : c.getDeclaredMethods()) {
+                if (mm.getName().equals("onClick") && mm.getParameterCount() == 1) oc = mm;
+            }
+            if (oc == null) { note("yh1 no onClick", null); return; }
+            final boolean[] done = {false};
+            hook(oc).setId("cp-yh1h").intercept(chain -> {
+                Object h = null;
+                android.view.View v0 = null;
+                try {
+                    v0 = (android.view.View) chain.getArg(0);
+                    Object self = chain.getThisObject();
+                    Field fa = c.getDeclaredField("aa");
+                    fa.setAccessible(true);
+                    android.util.SparseArray<?> sa = (android.util.SparseArray<?>) fa.get(self);
+                    h = sa.get(v0.getId());
+                    if (!done[0]) {
+                        done[0] = true;
+                        StringBuilder sb = new StringBuilder("YH1SA n=" + sa.size());
+                        sb.append(" clicked=").append(v0.getResources().getResourceEntryName(v0.getId()));
+                        sb.append(" handler=").append(h == null ? "null" : h.getClass().getName());
+                        if (h != null) {
+                            sb.append(" ifaces=");
+                            for (Class<?> ii : h.getClass().getInterfaces()) sb.append(ii.getName()).append(',');
+                            sb.append(" methods=");
+                            for (Method mm : h.getClass().getDeclaredMethods()) sb.append(mm.getName()).append('/').append(mm.getParameterCount()).append(' ');
+                        }
+                        note(sb.toString(), null);
+                    }
+                } catch (Throwable t) { note("yh1h inner " + t, null); }
+                if (h != null && v0 != null) {
+                    try {
+                        if (h instanceof Runnable) {
+                            note("YH1INV run", null);
+                            ((Runnable) h).run();
+                            return null;
+                        }
+                        for (Method mm : h.getClass().getDeclaredMethods()) {
+                            Class<?>[] pt = mm.getParameterTypes();
+                            if (pt.length == 1 && pt[0].isAssignableFrom(v0.getClass())) {
+                                mm.setAccessible(true);
+                                note("YH1INV " + mm.getName() + "/1", null);
+                                mm.invoke(h, v0);
+                                return null;
+                            }
+                        }
+                        for (Method mm : h.getClass().getDeclaredMethods()) {
+                            if (mm.getParameterCount() == 0) {
+                                mm.setAccessible(true);
+                                note("YH1INV " + mm.getName() + "/0", null);
+                                mm.invoke(h);
+                                return null;
+                            }
+                        }
+                    } catch (Throwable t) { note("yh1h inv " + t, null); }
+                }
+                return chain.proceed();
+            });
+        } catch (Throwable t) { note("yh1h outer " + t, null); }
+    }
+
+    void probeYh1Map(ClassLoader cl) {
+        try {
+            final Class<?> c = Class.forName("A0B0.yh1", false, cl);
+            Method oc = null;
+            for (Method mm : c.getDeclaredMethods()) {
+                if (mm.getName().equals("onClick") && mm.getParameterCount() == 1) oc = mm;
+            }
+            if (oc == null) { note("yhm no onClick", null); return; }
+            final boolean[] done = {false};
+            hook(oc).setId("cp-yhm").intercept(chain -> {
+                try {
+                    if (!done[0]) {
+                        done[0] = true;
+                        Object self = chain.getThisObject();
+                        Field fa = c.getDeclaredField("aa");
+                        fa.setAccessible(true);
+                        android.util.SparseArray<?> sa = (android.util.SparseArray<?>) fa.get(self);
+                        android.content.res.Resources r = ((android.view.View) chain.getArg(0)).getResources();
+                        note("YHM size=" + sa.size(), null);
+                        for (int i = 0; i < sa.size(); i++) {
+                            int kk = sa.keyAt(i);
+                            Object vv = sa.valueAt(i);
+                            String nm;
+                            try { nm = r.getResourceEntryName(kk); } catch (Throwable t) { nm = "0x" + Integer.toHexString(kk); }
+                            String tgt;
+                            if (vv instanceof Method) {
+                                Method mv = (Method) vv;
+                                tgt = mv.getDeclaringClass().getName() + "." + mv.getName() + "/" + mv.getParameterCount();
+                            } else {
+                                tgt = String.valueOf(vv);
+                            }
+                            note("YHM " + nm + " => " + tgt, null);
+                        }
+                    }
+                } catch (Throwable t) { note("yhm dump " + t, null); }
+                return chain.proceed();
+            });
+        } catch (Throwable t) { note("yhm outer " + t, null); }
+    }
+
+    void forceEnableLocks(ClassLoader cl) {
+        try {
+            Method m = android.view.View.class.getDeclaredMethod("setEnabled", boolean.class);
+            hook(m).setId("cp-en").intercept(chain -> {
+                try {
+                    android.view.View v = (android.view.View) chain.getThisObject();
+                    Boolean b = (Boolean) chain.getArg(0);
+                    if (b != null && !b.booleanValue()) {
+                        String n;
+                        try { n = v.getResources().getResourceEntryName(v.getId()); } catch (Throwable t) { n = ""; }
+                        if (n.startsWith("cbox_lock") || n.startsWith("edit_") || n.startsWith("rbto_")
+                                || n.startsWith("checkbox_btn") || n.startsWith("radio_btn")) {
+                            note("EN " + n, null);
+                            java.util.ArrayList<Object> na = new java.util.ArrayList<Object>(chain.getArgs());
+                            na.set(0, Boolean.TRUE);
+                            return chain.proceedWith(na.toArray());
+                        }
+                    }
+                } catch (Throwable t) { note("en ERR " + t, null); }
+                return chain.proceed();
+            });
+        } catch (Throwable t) { note("en outer " + t, null); }
+    }
+
+    void forceEnableLocks2(ClassLoader cl) {
+        try {
+            Method m = android.view.View.class.getDeclaredMethod("onAttachedToWindow");
+            hook(m).setId("cp-en2").intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    android.view.View v = (android.view.View) chain.getThisObject();
+                    String n;
+                    try { n = v.getResources().getResourceEntryName(v.getId()); } catch (Throwable t) { n = ""; }
+                    // 弹窗里的「不再显示」必须勾上，app 才会把 isWarningChecked 置位
+                    if ("cb_issele".equals(n) && v instanceof android.widget.CheckBox) {
+                        if (!((android.widget.CheckBox) v).isChecked()) {
+                            ((android.widget.CheckBox) v).setChecked(true);
+                            note("CB_SELE auto-check", null);
+                        }
+                    }
+                    if (n.startsWith("cbox_lock") || n.startsWith("edit_") || n.startsWith("rbto_")
+                            || n.startsWith("checkbox_btn") || n.startsWith("radio_btn")) {
+                        if (!v.isEnabled()) {
+                            v.setEnabled(true);
+                            note("EN2 " + n, null);
+                        }
+                        v.setClickable(true);
+                    }
+                } catch (Throwable t) { note("en2 ERR " + t, null); }
+                return r;
+            });
+        } catch (Throwable t) { note("en2 outer " + t, null); }
+    }
+
+    void yh1Direct(ClassLoader cl) {
+        try {
+            final Class<?> c = Class.forName("A0B0.yh1", false, cl);
+            Method oc = null;
+            for (Method mm : c.getDeclaredMethods()) {
+                if (mm.getName().equals("onClick") && mm.getParameterCount() == 1) oc = mm;
+            }
+            if (oc == null) { note("direct no onClick", null); return; }
+            final Field fa = c.getDeclaredField("aa");
+            fa.setAccessible(true);
+            final Field fs = c.getDeclaredField("as");
+            fs.setAccessible(true);
+            hook(oc).setId("cp-direct").intercept(chain -> {
+                try {
+                    android.view.View v = (android.view.View) chain.getArg(0);
+                    String n = "";
+                    try { n = v.getResources().getResourceEntryName(v.getId()); } catch (Throwable t) {}
+                    if (n.startsWith("cbox_lock") || n.startsWith("tv_lte_lock")) {
+                        Object self = chain.getThisObject();
+                        android.util.SparseArray<?> sa = (android.util.SparseArray<?>) fa.get(self);
+                        Object h = sa.get(v.getId());
+                        if (h instanceof Method) {
+                            Object tgt = fs.get(self);
+                            note("DIRECT " + n + " -> " + ((Method) h).getName(), null);
+                            try {
+                                ((Method) h).setAccessible(true);
+                                ((Method) h).invoke(tgt);
+                            } catch (Throwable t) { note("DIRECT inv ERR " + t, null); }
+                            return null;
+                        }
+                    }
+                } catch (Throwable t) { note("DIRECT ERR " + t, null); }
+                return chain.proceed();
+            });
+        } catch (Throwable t) { note("direct outer " + t, null); }
+    }
+
+    static boolean inLockScope() {
+        StackTraceElement[] st = new Throwable().getStackTrace();
+        for (int i = 0; i < st.length && i < 26; i++) {
+            String cn = st[i].getClassName();
+            if (cn.endsWith("FragmentLock")) {
+                String mn = st[i].getMethodName();
+                if (mn.startsWith("cbox_lock") || mn.startsWith("tv_lte_lock") || mn.startsWith("radio_btn_")
+                        || mn.startsWith("tv_reset") || mn.startsWith("checkbox_btn")) return true;
+            }
+        }
+        return false;
+    }
+
+    void scopedMember(ClassLoader cl) {
+        int n = 0;
+        String[] names = {"A0B0.ge"};
+        java.util.Set<String> allow = new java.util.HashSet<String>();
+        allow.add("ci");
+        allow.add("db");
+        for (String cname : names) {
+            try {
+                Class<?> c = Class.forName(cname, false, cl);
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getParameterCount() != 0 || m.getReturnType() != boolean.class) continue;
+                    if (m.getName().toLowerCase().contains("hisi") || m.getName().toLowerCase().contains("notsupport")) continue;
+                    if (m.getName().startsWith("cbox_lock")) continue;
+                    if (!allow.contains(m.getName())) continue;
+                    hook(m).setId("cp-sm-" + m.getName()).intercept(chain -> {
+                        Object r = chain.proceed();
+                        try {
+                            if (Boolean.FALSE.equals(r) && inLockScope()) {
+                                note("SMTRUE " + cname + "." + m.getName(), null);
+                                return Boolean.TRUE;
+                            }
+                        } catch (Throwable t) {}
+                        return r;
+                    });
+                    n++;
+                }
+            } catch (Throwable t) { note("sm ERR " + cname + " " + t, null); }
+        }
+        note("scoped member hooks=" + n, null);
+    }
+
 }
 

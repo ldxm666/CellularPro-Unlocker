@@ -11,7 +11,7 @@ foreach ($d in @("$L\bin\mod","$L\bin\dex","$L\bin\res")) { New-Item -ItemType D
 Get-ChildItem "$L\bin\mod","$L\bin\dex","$L\bin\res" -Recurse -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
 Write-Host "[1/6] javac"
-& "$JDK\javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -cp "$AJ;$API" -d "$L\bin\mod" $SRC
+& "$JDK\javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -cp "$AJ;$API" -d "$L\bin\mod" ((Get-ChildItem "$L\src" -Recurse -Filter *.java).FullName)
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "[2/6] d8"
@@ -38,6 +38,19 @@ foreach ($f in (Get-ChildItem "$L\meta" -Recurse -File)) {
     $old = $zip.GetEntry($name); if ($old) { $old.Delete() }
     $n = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $name, [System.IO.Compression.CompressionLevel]::Optimal)
     $n.LastWriteTime = [DateTimeOffset]::new(2020,1,1,0,0,0,[TimeSpan]::Zero)
+}
+$soPath = "$L\native\libcpuhook.so"
+if (Test-Path $soPath) {
+    $oldSo = $zip.GetEntry("lib/arm64-v8a/libcpuhook.so"); if ($oldSo) { $oldSo.Delete() }
+    $soEntry = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $soPath, "lib/arm64-v8a/libcpuhook.so", [System.IO.Compression.CompressionLevel]::Optimal)
+    $soEntry.LastWriteTime = [DateTimeOffset]::new(2020,1,1,0,0,0,[TimeSpan]::Zero)
+    Write-Host "  packed libcpuhook.so"
+}
+$soSrc = "$L\jni\libcpmem.so"
+if (Test-Path $soSrc) {
+    $old = $zip.GetEntry("lib/arm64-v8a/libcpmem.so"); if ($old) { $old.Delete() }
+    $e2 = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $soSrc, "lib/arm64-v8a/libcpmem.so", [System.IO.Compression.CompressionLevel]::Optimal)
+    $e2.LastWriteTime = [DateTimeOffset]::new(2020,1,1,0,0,0,[TimeSpan]::Zero)
 }
 $zip.Dispose()
 
