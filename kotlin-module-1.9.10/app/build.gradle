@@ -1,0 +1,90 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.abusegpt.cellularpro.unlock'
+    compileSdk 35
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId 'com.abusegpt.cellularpro.unlock'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+
+        // Ship both mainstream ABIs. The native library is unused in the delivered
+        // configuration (PATCH=false), but an APK carrying only arm64 cannot even be
+        // installed on a 32-bit device — it fails with NO_MATCHING_ABIS for a component
+        // that never runs. Building both removes that pointless restriction.
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                // Native layer: module lookup, symbol lookup, byte patch/read and
+                // masked executable-segment scan. Pure libc/JNI, no hooking deps.
+                // Static libc++ keeps the .so self-contained: a shared runtime
+                // would have to exist in the *host* app's library path, which it
+                // does not, and the load would fail after System.load succeeds
+                // in resolving the file.
+                arguments '-DANDROID_STL=c++_static'
+                cppFlags '-std=c++17'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    signingConfigs {
+        // No keystore is shipped; signing the release with the debug key keeps
+        // `assembleRelease` installable in one step.
+        release {
+            initWith signingConfigs.debug
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    // The libxposed API is consumed as a bare jar: the runtime implementation is
+    // injected by LSPosed, and the bare jar avoids the aar-metadata minCompileSdk
+    // gate that io.github.libxposed:api:102.0.0 carries.
+    packaging {
+        resources {
+            excludes += ['META-INF/*.kotlin_module', 'META-INF/*.version']
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    compileOnly files('libs/libxposed-api-102.0.0-classes.jar')
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
+}

@@ -4,3 +4,8 @@
 *.dex
 bin/
 lib/classes.jar
+# 发布用的安装包需要入库（上面的 *.apk 只管构建产物）
+!release/*.apk
+
+# native build intermediates
+.cxx/

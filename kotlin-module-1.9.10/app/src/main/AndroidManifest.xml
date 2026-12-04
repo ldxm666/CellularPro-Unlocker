@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- libxposed API 102 module. Module declaration lives in
+         resources/META-INF/xposed/*, not in the legacy xposedmodule /
+         xposedminversion meta-data. -->
+    <application
+        android:label="@string/app_name"
+        android:description="@string/app_description"
+        android:allowBackup="false"
+        android:hasCode="true" />
+
+</manifest>
