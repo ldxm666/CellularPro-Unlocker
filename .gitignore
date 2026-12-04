@@ -9,3 +9,6 @@ lib/classes.jar
 
 # native build intermediates
 .cxx/
+
+# 构建中间产物
+module/bin/

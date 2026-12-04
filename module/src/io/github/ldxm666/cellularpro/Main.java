@@ -26,10 +26,21 @@ import io.github.libxposed.api.XposedModuleInterface;
 public class Main extends XposedModule {
 
     static final String TAG = "CProUnlock";
-    static final String TARGET = "make.more.r2d2.play.cellular_pro";
-    static final String EXT_DIR = "/sdcard/Android/data/" + TARGET + "/files";
-    static final String DUMP_FILE = EXT_DIR + "/lsp_net.log";
-    static final String PAYLOAD_FILE = EXT_DIR + "/payload.json";
+    /** Play build. */
+    static final String TARGET_PLAY = "make.more.r2d2.play.cellular_pro";
+    /** Standard build shipped through other channels — same code, different package. */
+    static final String TARGET_STD = "make.more.r2d2.cellular_pro";
+    static final java.util.Set<String> PACKAGES =
+            new java.util.HashSet<>(java.util.Arrays.asList(TARGET_PLAY, TARGET_STD));
+
+    /** Kept for the signing/purchase payloads, which are Play-specific. */
+    static final String TARGET = TARGET_PLAY;
+
+    /** Package of the process actually being hooked; the two builds differ. */
+    static String currentPkg = TARGET_PLAY;
+    static String EXT_DIR = "/sdcard/Android/data/" + currentPkg + "/files";
+    static String DUMP_FILE = EXT_DIR + "/lsp_net.log";
+    static String PAYLOAD_FILE = EXT_DIR + "/payload.json";
 
     static final String CERT_B64 = "MIICxzCCAa+gAwIBAgIEFrQwGzANBgkqhkiG9w0BAQsFADATMREwDwYDVQQDEwhKZXJzZXlIbzAgFw0xNDA4MTgwODM2NDlaGA8yMTEzMDcyNTA4MzY0OVowEzERMA8GA1UEAxMISmVyc2V5SG8wggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDD8kzu5Q7Iw5kg7S6ohHX6T/YgNXSoE6qufnRsC+asvyogSlx4NQCCSfXp4WUhn2oqSTpfwHuA3L4wU4ugY0kBkEmqt9f5Ll553KdO3p2fOkVZhjltZPs/vAT9iOv/FSZaGmvPaPRIkTjW4uXUL0nt+qH2Upwda/JZl6kJAgErKjMCE83TZsoTwGq2a9JiteesGIS9S9vjHLzvV5w+5+Nrn8r6baWuxLZGo8sP2T2DtoHlCg7NtPlc53t7Avrgs336wTpYniUHCG3PveW/AaMEddUyxje6GxBExVqTkHx4gtQysGHIXEDF9U6/rBDSYdKiFtpUO8uIk54Nt3xD0E5vAgMBAAGjITAfMB0GA1UdDgQWBBQgpnjRtpTU+sF3urgNAUKdVutwIjANBgkqhkiG9w0BAQsFAAOCAQEAsvNKBV7J7GX2pZ9/dHW3FcOckb04OTAHOrjS5BOx/1EJIQcXJHFH5RUFtNIfaltQKxbjmkGlvx3VB/vSrai8COPUMgB9eSYSOxnC8DnUusy60ekNF1O7I/pAxWAVoSC+/TyxCmE0oz9QonO9ZjpFvqvhLySHoSb97sEgta+iHcNuxQomD6EeAdXN/Afl0tCWcY6P1HaJhYVnUH+uuujyBIrwcnXOBktTdgYSzFcwPH1rCu0z2iZG+NqloR/BWrnAbfZUbrVgjnocTUvsAIFU9zO4516xjv43uzbAWGNthxSDTfblxkueMbZ9PeGPMyg/UMF8KuzsazrcXwmwxT5cSw==";
 
@@ -54,10 +65,17 @@ public class Main extends XposedModule {
 
     @Override
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
-        if (!TARGET.equals(param.getPackageName())) {
+        String pkg = param.getPackageName();
+        if (!PACKAGES.contains(pkg)) {
             detach();
             return;
         }
+        // Follow the build we are actually in: the per-app external dir and the dumped
+        // payload differ between the Play package and the standard one.
+        currentPkg = pkg;
+        EXT_DIR = "/sdcard/Android/data/" + currentPkg + "/files";
+        DUMP_FILE = EXT_DIR + "/lsp_net.log";
+        PAYLOAD_FILE = EXT_DIR + "/payload.json";
         if (sInit) return;
         sInit = true;
         ClassLoader tmp;
@@ -130,7 +148,7 @@ public class Main extends XposedModule {
     }
 
     private void patchInfo(PackageInfo pi) {
-        if (pi == null || !TARGET.equals(pi.packageName)) return;
+        if (pi == null || !PACKAGES.contains(pi.packageName)) return;
         Object si = signingInfo();
         try {
             pi.signatures = new Signature[]{new Signature(android.util.Base64.decode(CERT_B64, android.util.Base64.DEFAULT))};
