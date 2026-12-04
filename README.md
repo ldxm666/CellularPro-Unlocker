@@ -6,7 +6,7 @@
 
 不改 APK，不重签名，不用手动敲命令，不绑定机型。
 
-[![Release](https://img.shields.io/badge/release-v3.1-2ea043?style=flat-square)](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest)
+[![Release](https://img.shields.io/badge/release-v3.2-2ea043?style=flat-square)](https://github.com/ldxm666/CellularPro-Unlocker/releases/latest)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white)]()
 [![LSPosed](https://img.shields.io/badge/LSPosed-API%20102-fc8d62?style=flat-square)]()
 [![Version](https://img.shields.io/badge/target-2.0.16.1-8b949e?style=flat-square)]()
@@ -18,6 +18,21 @@
 > **另有一个面向 1.9.10 的独立模块**（源码 + 安装包），见 [`kotlin-module-1.9.10/`](kotlin-module-1.9.10/)。
 > 它与本页主线模块目标版本不同，详见下方「[另一个模块：面向 1.9.10](#另一个模块面向-1910-的独立实现)」。
 
+## v3.2 更新了什么（装了没反应？装的是普通版的话，这版才是解药）
+
+v3.1 把目标包名写死成 **Play 版** `make.more.r2d2.play.cellular_pro`，`scope.list` 里也只有它。
+
+用**普通版** `make.more.r2d2.cellular_pro` 的用户，模块**根本不会加载**：不报错、不提示、不生效，
+看起来就跟没装一样。v3.2 起两个构建都支持：
+
+- 包名判断改为集合，`play` 与非 `play` 都接受
+- 外部目录 / 落盘文件路径跟随当前进程包名
+- `scope.list` 补上普通版
+
+顺手补了仓库里缺失的构建依赖（`Nat.java`、`jni/libcpmem.so`、`native/libcpuhook.so`）——
+在这之前，仓库里的源码**编译不过**。
+
+---
 ## v3.1 更新了什么（性能修复，建议所有 v3.0 用户升级）
 
 v3.0 里带了一套**诊断用的重钩子**，是我为了查锁网问题加的，忘了在发布前拆掉。它会拖死主线程：
