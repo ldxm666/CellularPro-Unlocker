@@ -8,7 +8,7 @@
 ## 1. 这是什么
 
 一个 LSPosed 模块，目标包名 `make.more.r2d2.cellular_pro`。
-作用是把 Cellular-Pro 里被会员/付费墙挡住的部分打开，并去掉开屏广告。
+作用是把 Cellular-Pro 中被权益校验拦住的功能开放，并去掉开屏广告。
 
 **不改 APK、不重签名**，只在进程内 hook。
 
@@ -60,12 +60,12 @@ adb shell am start -n make.more.r2d2.cellular_pro/make.more.r2d2.cellular_pro.ac
 | `Compat.kt` | 启动自检：逐条报告目标类/资源是否命中，失配时打 W 日志 + 弹 Toast |
 | `UiUnlock.kt` | 按资源名前缀（`cbox_lock` / `radio_btn` / `edit_` …）解禁控件、隐藏 VIP 标记 |
 | `AdBlocker.kt` | 拦截开屏/插屏/激励/横幅广告的 show/load 方法（穿山甲、优量汇、快手） |
-| `SignalDetailGate.kt` | hook `openMember`，把付费墙分支改成"已解锁" |
+| `SignalDetailGate.kt` | hook `openMember`，把门禁拦截分支改成"已开放" |
 | `LockFormKeep.kt` | 阻止定时刷新把用户填好的锁定表单冲掉（只针对 `cbox_lock_nr_pci`） |
 | `CellLockApply.kt` | 开 5 秒授权窗口，让 `A0B0.m3.x0()/C0()/Y0()` 返回 true |
-| `MenuRedirect.kt` | 会员菜单跳转；**资源 id 优先，中文文案兜底** |
+| `MenuRedirect.kt` | 权益菜单跳转；**资源 id 优先，中文文案兜底** |
 | `ExportRedirect.kt` | 信令导出按钮，按资源名 `btn_export` 判定 |
-| `AssistGuard.kt` | 拦"会员状态页"（非会员直开必 SIGSEGV，改为 Toast 提示） |
+| `AssistGuard.kt` | 拦"账户权益页"（无权益账号直开必 SIGSEGV，改为 Toast 提示） |
 | `MLog.kt` | 日志，tag 前缀统一，便于 grep |
 | `Specs.kt` / `ReflectX.kt` / `AppContext` 等 | 支撑工具 |
 
@@ -112,7 +112,7 @@ MEMBER_FIX / MISC     = true
 AD_GATE               = false   // 广告墙直达（会改变锁网交互路径，默认关）
 CELL_LOCK_DIALOG      = false   // 绕过警告框直接下发（未验证，默认关）
 PATCH                 = false   // 原生内存补丁（未验证）
-MEMBER_RECORD         = false   // 伪造会员记录（会触发看门狗自杀，务必保持关）
+MEMBER_RECORD         = false   // 构造权益记录（会触发看门狗自杀，务必保持关）
 TRACE / 各种 SPY      = false   // 全部诊断开关
 FORCE_COMPAT_MISMATCH = false   // 仅用于验证自检链路，交付包必须为 false
 ```
@@ -131,7 +131,7 @@ FORCE_COMPAT_MISMATCH = false   // 仅用于验证自检链路，交付包必须
   顶栏 `tv_cell` 是**滞后值**，拿它判断会误判（这是本项目踩过的最大的坑之一）。
   NR5G 页的"基本参数 / NR PCI"是实时的。
 - **看门狗**：`MonitorActivity$a#handleMessage` → `Process.killProcess`；
-  强改 `m3.M0()` 为 true 会在 12–16 秒内被杀——这也是为什么不伪造会员记录。
+  强改 `m3.M0()` 为 true 会在 12–16 秒内被杀——这也是为什么不构造权益状态记录。
 
 ---
 
@@ -144,7 +144,7 @@ FORCE_COMPAT_MISMATCH = false   // 仅用于验证自检链路，交付包必须
 | 信令导出 | 文件数 18→20，CSV **2278 行**真实解码内容 |
 | 基站工参管理 | 导入后「NR 1 条」，重启保持，`NrBaseDB` 写入 |
 | 锁NR频点 / 锁小区 ARFCN 段 | `mChannelNumber` 627264 ↔ 633984 **双向**验证 |
-| 信令详情 | 连续 16 次打开，付费墙 0 次 |
+| 信令详情 | 连续 16 次打开，门禁拦截 0 次 |
 | 开屏广告拦截 | `ad_suppressed SplashAD#showAd` 8 次 |
 | 四个菜单入口 | 逐个 `topResumedActivity` 确认到达目标 Activity |
 | 锁网挂锁勾选/取消 | 读回 `checked:false` |
@@ -161,9 +161,9 @@ FORCE_COMPAT_MISMATCH = false   // 仅用于验证自检链路，交付包必须
 
 ### 明确不可行
 
-- **会员状态页**：非会员没有该 UI；直接 `am start AssistActivity` 会 SIGSEGV 循环。
+- **账户权益页**：无权益账号没有该 UI；直接 `am start AssistActivity` 会 SIGSEGV 循环。
   模块现在拦下来弹 Toast，不要再试图打开它。
-- **会员身份伪造**：所有相关组件已禁用/删除，`M0` 强改会被看门狗杀进程。
+- **权益状态伪造**：所有相关组件已禁用/删除，`M0` 强改会被看门狗杀进程。
 
 ---
 
